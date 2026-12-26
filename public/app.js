@@ -1,6 +1,6 @@
 (function () {
   const $ = (id) => document.getElementById(id);
-  const TA = window.GoldTA, SYS = window.GoldSys, Data = window.GoldData, RV = window.GoldReview;
+  const TA = window.GoldTA, SYS = window.GoldSys, DAY = window.GoldDay, Data = window.GoldData, RV = window.GoldReview;
   const REFRESH_MS = 30000, SLOW_MS = 5 * 60000;
 
   const store = {
@@ -9,7 +9,7 @@
   };
   const cfg = Object.assign({ source: 'etoro', apiKey: '', userKey: '', pin: '', notify: false }, store.get());
   cfg.proxy = false;
-  let timer = null, busy = false, last = null; // last: { level, signalT } para los avisos con la app abierta
+  let timer = null, busy = false, last = null; // last: { level, side } para los avisos con la app abierta
   let slow = { at: 0, sys: null, pf: null, rv: null, rvAt: 0 }; // datos que cambian despacio
   const save = () => { const { proxy, params, refs, ...persist } = cfg; store.set(persist); };
 
@@ -24,7 +24,7 @@
     localization: { locale: 'es-ES' }, autoSize: true,
   });
   const candleS = chart.addCandlestickSeries({ upColor: '#2fbf71', downColor: '#e5534b', borderVisible: false, wickUpColor: '#2fbf71', wickDownColor: '#e5534b' });
-  let lines = [], fitted = false;
+  let fitted = false;
 
   const fmt = (x, d = 2) => (x == null || isNaN(x) ? '—' : x.toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d }));
   const pct = (x) => (x == null || isNaN(x) ? '—' : Math.round(x * 100) + '%');
@@ -33,69 +33,78 @@
   function showError(msg) { const e = $('err'); e.textContent = msg || ''; e.style.display = msg ? 'block' : 'none'; }
   const CHIP = { BAJO: 'BAJO', MEDIO: 'MEDIO', ALTO: 'ALTO' };
 
-  // ---------- los tres pasos ----------
-  function renderSystem(e, live, hourly) {
+  // ---------- aviso de movimiento fuerte (velas de 1 h) ----------
+  function renderMove(e, live, hourly) {
     const px = live && isFinite(live.bid) ? live.bid : hourly[hourly.length - 1].close;
     $('price').textContent = '$' + fmt(px) + (live && isFinite(live.ask) ? '  ·  ask ' + fmt(live.ask) : '');
     $('updated').textContent = `Última vela de 1 h cerrada: ${hhmm(e.time)}–${hhmm(e.closeTime)} · actualizado ${new Date().toLocaleTimeString('es-ES')}`;
-    // ①
     const lv = $('lvl'); lv.textContent = e.levelText; lv.className = 'chip big ' + CHIP[e.level];
     $('prob').textContent = pct(e.prob);
     $('probBar').style.width = Math.min(100, Math.round(e.prob * 100)) + '%';
     $('probThr').style.left = isFinite(e.threshold) ? Math.min(100, e.threshold * 100) + '%' : '-10px';
-    $('why').textContent = `Probabilidad de que el oro se mueva más de un 0,8 % en las próximas 6 h. "Movimiento probable" desde ${pct(e.threshold)} (marca blanca: el 20 % de horas más altas de las últimas semanas).` +
+    $('why').textContent = `Probabilidad de que el oro se mueva más de un 0,8 % en las próximas 6 h. "Movimiento probable" desde ${pct(e.threshold)} (marca blanca: el 20 % de horas más altas de las últimas semanas). Solo avisa: no dice hacia dónde.` +
       (e.reasons.length ? ' Ahora pesa: ' + e.reasons.join(', ') + '.' : '');
     $('news').textContent = e.nextEvent ? `Próxima noticia: ${e.nextEvent.name}, ${dayhm(e.nextEvent.t + 1800)} (hora de este móvil).` : '';
-    // ②
-    const on1 = e.level === 'ALTO';
-    $('s2').classList.toggle('off', !on1); $('s3').classList.toggle('off', !on1);
-    $('start').textContent = !on1 ? 'En espera del paso 1' : e.step2;
-    $('start').className = 'state ' + (on1 && e.bdir > 0 ? 'up' : on1 && e.bdir < 0 ? 'dn' : 'nt');
-    $('hh').textContent = fmt(e.hh); $('ll').textContent = fmt(e.ll); $('big').textContent = fmt(e.bigBar, 1) + ' $';
-    // ③
-    $('trend').innerHTML = `Tendencia diaria <b class="${e.trend === 'alcista' ? 'up' : e.trend === 'bajista' ? 'dn' : 'nt'}">${e.trend}</b>: cierre diario frente a su media de 20 días (${fmt(e.ema20d)}). Solo se opera a su favor.`;
-    // Señal vigente: la operación abierta en papel (servidor) o, sin servidor, la de las últimas 6 h.
-    const paper = slow.sys && slow.sys.paper;
-    let open = paper && paper.open && paper.open[0];
-    if (!cfg.proxy) {
-      const s = e.series, n = s.length; open = null;
-      for (let i = n - 1; i >= Math.max(0, n - SYS.HOLD_H); i--) if (s[i] && s[i].signal) { open = { side: s[i].side > 0 ? 'COMPRA' : 'VENTA', time: s[i].time, signalPrice: s[i].price, stop: s[i].price - s[i].side * SYS.STOP_ATR * s[i].atr, entry: hourly.find((k) => k.time === s[i].time + 3600)?.open ?? null }; break; }
-    }
-    const act = $('act');
-    if (open) {
-      act.textContent = open.side; act.className = 'act ' + open.side;
-      $('actWhy').textContent = `Señal de las ${hhmm(open.time + 3600)}: movimiento probable + ruptura a favor de la tendencia diaria.`;
-      $('trade').style.display = '';
-      $('tEntry').textContent = fmt(open.entry ?? open.signalPrice); $('tExit').textContent = hhmm(open.time + 3600 * (1 + SYS.HOLD_H)); $('tStop').textContent = fmt(open.stop);
-    } else {
-      act.textContent = 'ESPERAR'; act.className = 'act ESPERAR'; $('trade').style.display = 'none';
-      $('actWhy').textContent = e.note || (on1 ? 'Falta que empiece el movimiento a favor de la tendencia diaria.' : 'Sin aviso de movimiento.');
-    }
-    // gráfico
-    lines.forEach((l) => candleS.removePriceLine(l)); lines = [];
-    lines.push(candleS.createPriceLine({ price: e.hh, color: '#2fbf71', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'máx 20 h' }));
-    lines.push(candleS.createPriceLine({ price: e.ll, color: '#e5534b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'mín 20 h' }));
-    if (open) lines.push(candleS.createPriceLine({ price: open.stop, color: '#e2b23c', lineWidth: 1, lineStyle: 0, axisLabelVisible: true, title: 'stop' }));
-    // avisos con la app abierta
-    if (last && e.level === 'ALTO' && last.level !== 'ALTO') notify('Cortés: atento, movimiento probable', `Probabilidad ${pct(e.prob)}. Espera la ruptura a favor de la tendencia diaria (${e.trend}).`);
-    if (last && open && last.signalT !== open.time) notify(`Cortés: ${open.side} oro`, `Precio ${fmt(open.signalPrice)} $. Cerrar a las ${hhmm(open.time + 3600 * (1 + SYS.HOLD_H))}. Stop orientativo ${fmt(open.stop)} $.`);
-    last = { level: e.level, signalT: open ? open.time : null };
+    if (last && e.level === 'ALTO' && last.level !== 'ALTO') notify('Cortés: atento, movimiento probable', `Probabilidad ${pct(e.prob)} de moverse más de un 0,8 % en 6 h.`);
+    if (last) last.level = e.level;
+    return px;
   }
 
+  // ---------- semáforo diario (lo calcula el servidor una vez al día) ----------
+  const ACT = { COMPRA: 'COMPRAR', VENTA: 'VENDER', FUERA: 'FUERA' };
+  const dateEs = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('es-ES', { weekday: 'short', day: '2-digit', month: '2-digit' });
+  const signed = (x, d = 2) => (x == null || isNaN(x) ? '—' : (x >= 0 ? '+' : '') + fmt(x, d));
+  let dayLine = null;
+  function renderDay(px) {
+    const j = slow.day, d = j && j.day, p = j && j.paper;
+    if (!cfg.proxy) { $('dAct').textContent = '—'; $('dWhy').textContent = 'El semáforo lo calcula tu servidor de Cloudflare una vez al día: solo se ve conectado a él.'; return; }
+    if (!d) { $('dAct').textContent = '—'; $('dWhy').textContent = 'Todavía no hay cálculo: el servidor lo hace en el próximo cierre diario (22:00 UTC) o en unos minutos tras publicar esta versión.'; return; }
+    const act = $('dAct'); act.textContent = ACT[d.side]; act.className = 'act ' + d.side;
+    $('dWhy').textContent = d.veto ? `Los indicadores dicen ${d.rawSide}, pero la volatilidad está en el 10 % más alto del último año: fuera hasta que baje.`
+      : d.side === 'FUERA' ? `Voto ${signed(d.score)}: no llega a ±0,5, así que fuera del mercado.` : `Voto ${signed(d.score)}: ${d.side === 'COMPRA' ? 'la mayoría de indicadores, al alza' : 'la mayoría de indicadores, a la baja'}. Se mantiene días o semanas.`;
+    $('dBar').style.left = Math.max(0, Math.min(100, (d.score + 1) * 50)) + '%';
+    $('dRules').innerHTML = d.rules.map((r) => `<tr><td>${esc(r.name)}</td><td class="${r.vote > 0 ? 'up' : r.vote < 0 ? 'dn' : 'nt'}">${r.vote > 0 ? '↑ compra' : r.vote < 0 ? '↓ venta' : '· neutro'}</td></tr>`).join('');
+    $('dVeto').textContent = `Veto por volatilidad: ${d.veto ? 'ACTIVO' : 'no'} (ATR de 14 días ${(d.vol * 100).toFixed(2)} % del precio; veto por encima de ${isFinite(d.volQ) ? (d.volQ * 100).toFixed(2) + ' %' : '—'}).`;
+    const o = p && p.open;
+    if (o) {
+      const st = DAY.stats(p, px);
+      $('dTrade').style.display = ''; $('dFrom').textContent = o.side; $('dFromDate').textContent = dateEs(o.date);
+      $('dEntry').textContent = fmt(o.entry); const e = $('dPnl'); e.textContent = signed(st.openPnl) + ' $'; e.className = st.openPnl >= 0 ? 'up' : 'dn';
+    } else $('dTrade').style.display = 'none';
+    $('dNext').textContent = `Cierre usado: ${dateEs(d.date)} a las ${hhmm(d.closeTime)} (precio ${fmt(d.close)}). Próxima votación: ${dayhm(d.nextClose)}, hora de este móvil. ${d.days} días de histórico.`;
+    if (dayLine) { candleS.removePriceLine(dayLine); dayLine = null; }
+    if (o) dayLine = candleS.createPriceLine({ price: o.entry, color: o.side === 'COMPRA' ? '#2fbf71' : '#e5534b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: o.side.toLowerCase() });
+    if (last && last.side && last.side !== d.side) notify(`Cortés: semáforo en ${d.side}`, `Cierre ${fmt(d.close)} $. Voto ${signed(d.score)}${d.veto ? ', veto por volatilidad' : ''}.`);
+    if (last) last.side = d.side;
+  }
+
+  function renderDayPaper(px) {
+    const el = $('dPaper'), p = slow.day && slow.day.paper;
+    if (!cfg.proxy) { el.textContent = 'Solo disponible con tu servidor de Cloudflare.'; return; }
+    if (!p) { el.textContent = 'Todavía no hay datos: el servidor empieza a anotar en el próximo cierre diario.'; return; }
+    const a = DAY.stats(p, px);
+    let html = '<table class="pp"><tr><th></th><th>Ops.</th><th>Aciertos</th><th>$ / onza</th><th>% sin apalanc.</th></tr>' +
+      `<tr><td><b>Cerradas</b></td><td>${a.n}</td><td>${pct(a.hit)}</td><td class="${a.usd >= 0 ? 'up' : 'dn'}">${signed(a.usd)}</td><td class="${a.pct >= 0 ? 'up' : 'dn'}">${signed(a.pct)} %</td></tr>` +
+      (p.open ? `<tr><td>Abierta (${p.open.side.toLowerCase()})</td><td>1</td><td></td><td class="${a.openPnl >= 0 ? 'up' : 'dn'}">${signed(a.openPnl)}</td><td class="${a.openPct >= 0 ? 'up' : 'dn'}">${signed(a.openPct)} %</td></tr>` : '') + '</table>';
+    html += `<p>Anotando desde el cierre del ${p.since != null ? dateEs(DAY.isoDay(p.since)) : '—'}. En el estudio ganó entre un 5 % y un 31 % al año en 2022-26, con muchas pérdidas pequeñas y pocas ganancias grandes (acierta 1 de cada 3).</p>`;
+    if (p.closed && p.closed.length) html += '<table class="pp"><tr><th>Entrada</th><th>Lado</th><th>Días</th><th>$</th><th>%</th></tr>' +
+      p.closed.slice(-10).reverse().map((t) => `<tr><td>${dateEs(t.date)} · ${fmt(t.entry)}</td><td>${t.side}</td><td>${t.days}</td><td class="${t.pnl >= 0 ? 'up' : 'dn'}">${signed(t.pnl)}</td><td class="${t.pct >= 0 ? 'up' : 'dn'}">${signed(t.pct)}</td></tr>`).join('') + '</table>';
+    el.innerHTML = html;
+  }
+
+  // Archivo de la prueba en papel de las señales de 1 h.
   function renderPaper() {
     const el = $('paper'), p = slow.sys && slow.sys.paper;
-    if (!cfg.proxy) { el.textContent = 'Solo disponible con tu servidor de Cloudflare: es el que anota las señales aunque el móvil esté apagado.'; return; }
-    if (!p) { el.textContent = 'Todavía no hay datos: el servidor empieza a anotar en la próxima vela de 1 h.'; return; }
+    if (!cfg.proxy) { el.textContent = 'Solo disponible con tu servidor de Cloudflare.'; return; }
+    if (!p) { el.textContent = 'Sin datos.'; return; }
     const a = SYS.stats(p.closed), b = SYS.stats(p.base && p.base.closed);
     const sign = (x, d = 2) => (x == null ? '—' : (x >= 0 ? '+' : '') + fmt(x, d));
     let html = '<table class="pp"><tr><th></th><th>Ops.</th><th>Aciertos</th><th>Total $</th><th>Media ATR</th></tr>' +
       `<tr><td><b>Dos pasos</b></td><td>${a.n}</td><td>${pct(a.hit)}</td><td class="${a.total >= 0 ? 'up' : 'dn'}">${sign(a.total)}</td><td class="${(a.avgAtr || 0) >= 0 ? 'up' : 'dn'}">${sign(a.avgAtr)}</td></tr>` +
       `<tr><td>Sin el paso 1</td><td>${b.n}</td><td>${pct(b.hit)}</td><td class="${b.total >= 0 ? 'up' : 'dn'}">${sign(b.total)}</td><td>${sign(b.avgAtr)}</td></tr></table>`;
-    html += `<p>${a.n < 60 ? `Llevas ${a.n} de unas 60 señales para decidir.` : (a.avgAtr > 0.1 ? 'Supera +0,1 ATR por operación: se puede seguir.' : 'No supera +0,1 ATR por operación: según la regla, retirarlo.')} Resultado por onza, con 0,5 $ de diferencial.${p.since ? ' Anotando desde ' + dayhm(p.since) + '.' : ''}</p>`;
-    const o = (p.open || [])[0];
-    if (o) html += `<p>Abierta: <b>${o.side}</b> desde ${fmt(o.entry ?? o.signalPrice)} $ (${dayhm(o.time + 3600)}), se cierra hacia las ${hhmm(o.time + 3600 * (1 + SYS.HOLD_H))}.</p>`;
+    html += `<p>Resultado por onza, con 0,5 $ de diferencial.${p.since ? ' Desde ' + dayhm(p.since) + '.' : ''}</p>`;
     if (p.closed && p.closed.length) html += '<table class="pp"><tr><th>Entrada</th><th>Lado</th><th>Precio</th><th>Salida</th><th>$</th></tr>' +
-      p.closed.slice(-10).reverse().map((t) => `<tr><td>${dayhm(t.time + 3600)}</td><td>${t.side}</td><td>${fmt(t.entry)}</td><td>${fmt(t.exit)}</td><td class="${t.pnl >= 0 ? 'up' : 'dn'}">${sign(t.pnl)}</td></tr>`).join('') + '</table>';
+      p.closed.slice().reverse().map((t) => `<tr><td>${dayhm(t.time + 3600)}</td><td>${t.side}</td><td>${fmt(t.entry)}</td><td>${fmt(t.exit)}</td><td class="${t.pnl >= 0 ? 'up' : 'dn'}">${sign(t.pnl)}</td></tr>`).join('') + '</table>';
     el.innerHTML = html;
   }
 
@@ -203,8 +212,9 @@
     if (closed.length < 400) throw new Error('Pocas velas de 1 h recibidas (' + closed.length + '). El mercado puede estar cerrado.');
     $('src').textContent = label;
     const e = SYS.evaluate(closed, { tail: 48 });
-    renderSystem(e, live, closed);
-    renderPaper();
+    const px = renderMove(e, live, closed);
+    renderDay(px); renderDayPaper(px); renderPaper();
+    if (!last) last = { level: e.level, side: slow.day && slow.day.day ? slow.day.day.side : null };
     candleS.setData(candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
     if (!fitted) { chart.timeScale().setVisibleLogicalRange({ from: candles.length - 120, to: candles.length + 3 }); fitted = true; }
   }
@@ -236,6 +246,7 @@
     slow.at = Date.now();
     if (cfg.proxy) {
       slow.sys = await getJSON('api/sistema');
+      slow.day = await getJSON('api/semaforo');
       slow.hours = await getJSON('api/hours').catch(() => null); // histórico largo: eToro solo da 1.000 velas
       refreshAccount(); // en segundo plano: si eToro tarda, el resto de la app no espera
     }
@@ -275,7 +286,7 @@
     out.push(s.cronLast ? `Última comprobación automática ${ago(s.cronLast.t)}: ${s.cronLast.result}.` : 'El servidor aún no ha registrado ninguna comprobación automática (o es anterior a esta versión).');
     if (s.cronLast && Date.now() - Date.parse(s.cronLast.t) > 40 * 60000) out.push('⚠︎ Lleva más de 40 min sin comprobar: revisa en Cloudflare que el Worker tenga el cron activo y no dé errores (con el mercado cerrado es normal).');
     if (s.ntfyLast) out.push(`Último aviso ${ago(s.ntfyLast.t)}: «${s.ntfyLast.title}» ${s.ntfyLast.ok ? 'enviado' : 'FALLÓ: ' + s.ntfyLast.error}.`);
-    out.push('Se avisa de: movimiento probable (como mucho 2 al día), señal de COMPRA o VENTA, cierre a las 6 h y víspera de NFP o Fed.');
+    out.push('Se avisa de: cambios del semáforo diario (COMPRA, VENTA o FUERA, tras el cierre de las 22:00 UTC), movimiento probable (como mucho 2 al día) y víspera de NFP o Fed.');
     return out.join(' ');
   }
   async function loadNtfyState() { if (cfg.proxy) $('ntfyState').textContent = ntfyText(await getJSON('api/status')); }

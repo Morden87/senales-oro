@@ -7,11 +7,11 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/etoro/*", "/api/*"]
 
-# Cada 5 minutos: cada 15 min la comprobación completa (velas de 1 min, pirámide y, tras el cierre de cada hora, el sistema en dos pasos); entre medias, solo la pirámide
+# Cada 15 minutos: guarda las velas de 1 min y, tras el cierre de cada hora, el aviso de movimiento y el semáforo diario
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/15 * * * *"]
 
-# Guarda el estado del sistema, la prueba en papel, el histórico de 1 min y la pirámide.
+# Guarda el estado del sistema, el semáforo, las pruebas en papel y los históricos de velas.
 # Sin id: Cloudflare lo crea automáticamente en el primer despliegue.
 [[kv_namespaces]]
 binding = "STATE"

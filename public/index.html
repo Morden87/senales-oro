@@ -98,13 +98,20 @@
   .final { text-align: center; } .final .act { font-size: 40px; font-weight: 800; letter-spacing: 1px; }
   .act.COMPRA { color: var(--buy); } .act.VENTA { color: var(--sell); }
   .center { text-align: center; }
+  .act.FUERA { color: var(--wait); }
+  .sbar { position: relative; height: 10px; border-radius: 6px; margin: 12px 0 4px; background: linear-gradient(90deg, var(--sell) 0 25%, #4a4130 25% 75%, var(--buy) 75% 100%); }
+  .sbar i { position: absolute; top: -5px; width: 4px; height: 20px; background: var(--text); border-radius: 2px; transform: translateX(-2px); transition: left .4s; }
+  .sbar-l { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  table.votes { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+  table.votes td { padding: 5px 4px; border-top: 1px solid var(--line); } table.votes td:last-child { text-align: right; font-weight: 700; white-space: nowrap; }
+  details summary { cursor: pointer; color: var(--text); font-weight: 600; margin-top: 12px; }
   footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <div><h1><span>Cortés</span> · oro en dos pasos</h1><div class="src" id="src">Cargando…</div></div>
+    <div><h1><span>Cortés</span> · semáforo del oro</h1><div class="src" id="src">Cargando…</div></div>
     <div style="display:flex;gap:6px"><button id="refresh" aria-label="Actualizar">↻</button><button id="openSettings" aria-label="Ajustes">⚙︎</button></div>
   </header>
 
@@ -115,42 +122,41 @@
     <div class="sub" id="updated">&nbsp;</div>
   </section>
 
+  <section class="card" id="sem">
+    <h2>Semáforo diario</h2>
+    <div class="final"><span class="act FUERA" id="dAct">—</span></div>
+    <div class="sub center" id="dWhy">Cargando…</div>
+    <div class="sbar"><i id="dBar" style="left:50%"></i></div>
+    <div class="sbar-l"><span>VENTA ≤ −0,5</span><span>voto</span><span>COMPRA ≥ +0,5</span></div>
+    <table class="votes" id="dRules"></table>
+    <div class="sub" id="dVeto" style="margin-top:8px">&nbsp;</div>
+    <div class="levels" id="dTrade" style="display:none">
+      <div>Desde<b id="dFrom">—</b><span id="dFromDate">&nbsp;</span></div>
+      <div>Entrada<b id="dEntry">—</b>cierre de ese día</div>
+      <div>En papel<b id="dPnl">—</b>por onza, ahora</div>
+    </div>
+    <div class="sub" id="dNext" style="margin-top:8px">&nbsp;</div>
+  </section>
+
   <section class="card step" id="s1">
-    <h2><span class="num">1</span> ¿Viene movimiento?</h2>
+    <h2>¿Viene un movimiento fuerte?</h2>
     <div class="lvl"><span class="chip big" id="lvl">—</span><span class="prob" id="prob"></span></div>
     <div class="pbar"><i id="probBar"></i><u id="probThr"></u></div>
     <div class="sub" id="why">&nbsp;</div>
     <div class="sub" id="news">&nbsp;</div>
   </section>
 
-  <section class="card step" id="s2">
-    <h2><span class="num">2</span> ¿Ha empezado?</h2>
-    <div class="state" id="start">—</div>
-    <div class="levels">
-      <div>Rompe al alza<b id="hh">—</b>cierre de 1 h por encima</div>
-      <div>Rompe a la baja<b id="ll">—</b>cierre de 1 h por debajo</div>
-      <div>O vela de más de<b id="big">—</b>1,2 ATR de 1 h</div>
-    </div>
-  </section>
-
-  <section class="card step" id="s3">
-    <h2><span class="num">3</span> ¿Hacia dónde?</h2>
-    <div class="sub" id="trend">—</div>
-    <div class="final"><span class="act ESPERAR" id="act">ESPERAR</span></div>
-    <div class="sub center" id="actWhy">&nbsp;</div>
-    <div class="levels" id="trade" style="display:none">
-      <div>Entrada<b id="tEntry">—</b>&nbsp;</div>
-      <div>Cerrar<b id="tExit">—</b>a las 6 h</div>
-      <div>Stop orientativo<b id="tStop">—</b>2 ATR</div>
-    </div>
-  </section>
-
-  <section class="card"><div id="chart"></div><div class="sub">Velas de 1 h. Líneas: niveles de ruptura (máximo y mínimo de 20 h) y, si hay señal, el stop.</div></section>
+  <section class="card"><div id="chart"></div><div class="sub">Velas de 1 h. Si el semáforo tiene una posición abierta, la línea marca su entrada.</div></section>
 
   <section class="card">
-    <h2>Seguimiento en papel</h2>
-    <p class="sub" style="margin:0 0 8px">Cada señal se anota sola: entra en la apertura de la vela siguiente y se cierra 6 h después, con 0,5 $ de diferencial. Al lado, lo que habría dado la misma ruptura sin el paso 1. Regla: tras unas 60 señales (unos 3 meses), si la media no supera +0,1 ATR por operación, el sistema se retira.</p>
-    <div id="paper" class="sub">Cargando…</div>
+    <h2>Prueba en papel del semáforo</h2>
+    <p class="sub" style="margin:0 0 8px">Empieza de cero con esta versión y dura 3 meses. Cada cambio del semáforo se anota solo: entra y sale al cierre diario de las 22:00 UTC, con 0,75 $ de diferencial por operación y la comisión nocturna de eToro (0,025 % del precio por noche, unos 6,6 % al año). Resultado sin apalancamiento.</p>
+    <div id="dPaper" class="sub">Cargando…</div>
+    <details>
+      <summary>Registro anterior: señales de 1 h (13 nov – 26 dic 2026)</summary>
+      <p class="sub" style="margin:6px 0 8px">El sistema en dos pasos daba COMPRA o VENTA con velas de 1 h y cerraba a las 6 h, con 0,5 $ de diferencial. Ya no da señales; su registro se guarda aquí.</p>
+      <div id="paper" class="sub">Cargando…</div>
+    </details>
   </section>
 
   <section class="card" id="pfCard">
@@ -160,14 +166,14 @@
 
   <section class="card" id="rvCard">
     <h2>Tus operaciones de oro frente a Cortés</h2>
-    <p class="sub" style="margin:0 0 8px">Compara cada operación de oro que abriste o cerraste con la señal que daba Cortés en ese momento (COMPRA, VENTA o ESPERAR), y propone mejoras. Usa el registro del servidor: desde esta versión, el sistema en dos pasos; antes, la recomendación antigua de 15 min.</p>
+    <p class="sub" style="margin:0 0 8px">Compara cada operación de oro que abriste o cerraste con la señal que daba Cortés en ese momento (COMPRA, VENTA o ESPERAR), y propone mejoras. Usa el registro del servidor: desde el 26 dic 2026, el semáforo diario; antes, el sistema en dos pasos de 1 h y, al principio, la recomendación antigua de 15 min.</p>
     <div id="rv" class="sub">Cargando…</div>
   </section>
 
   <section class="card warn">
-    <b>Aviso.</b> Esto no es asesoramiento financiero. El paso 1 (cuándo) funciona bien en el histórico; la dirección tiene una ventaja pequeña y sin demostrar (ganó en 2023-25 y perdió en 2022 y 2026). Por eso se sigue en papel. La app nunca opera por ti.
+    <b>Aviso.</b> Esto no es asesoramiento financiero. El semáforo ganó cada año de 2022 a 2026 en el estudio, pero perdió un 24 % en 2012-17, cuando el oro no tuvo tendencias largas. Por eso se sigue en papel 3 meses. Para tu límite de caída del 10 %: como mucho la mitad del saldo sin apalancamiento, o un 2,5 % a x20. La app nunca opera por ti.
   </section>
-  <footer>Datos cada 30 s · se calcula con velas de 1 h cerradas · <span id="ver">v5</span></footer>
+  <footer>Precio cada 30 s · semáforo una vez al día (22:00 UTC) · <span id="ver">v6</span></footer>
 </main>
 
 <dialog id="settings">
@@ -198,7 +204,7 @@
       <p class="sub" id="ntfyState">Comprobando…</p>
       <div class="actions" style="justify-content:flex-start"><button type="button" id="ntfyTest">Enviar aviso de prueba</button></div>
     </div>
-    <label class="chk"><input type="checkbox" id="notify"> Avisarme en este móvil con la app abierta (movimiento probable y señales)</label>
+    <label class="chk"><input type="checkbox" id="notify"> Avisarme en este móvil con la app abierta (movimiento probable y cambios del semáforo)</label>
     <div class="actions"><button value="cancel">Cancelar</button><button value="ok" class="primary" id="save">Guardar</button></div>
   </form>
 </dialog>
@@ -206,6 +212,7 @@
 <script src="lwc.js"></script>
 <script src="indicators.js"></script>
 <script src="sistema.js"></script>
+<script src="semaforo.js"></script>
 <script src="review.js"></script>
 <script src="pyramid.js"></script>
 <script src="data.js"></script>

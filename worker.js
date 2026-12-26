@@ -1,10 +1,12 @@
 // Cloudflare Worker: sirve la app (carpeta public/), reenvía /etoro/* a la API de eToro
 // añadiendo las claves (secretos del Worker, nunca llegan al navegador), guarda el histórico
-// de velas de 1 min, muestra tus posiciones de eToro (solo lectura, con PIN) y, al cierre de cada vela de 1 h, calcula el
-// sistema en dos pasos (¿viene movimiento? → ¿ha empezado? → ¿hacia dónde?), lo sigue en papel y avisa por ntfy.
+// de velas de 1 min, muestra tus posiciones de eToro (solo lectura, con PIN), avisa por ntfy de los movimientos fuertes
+// probables (paso 1, con velas de 1 h) y, al cierre diario de las 22:00 UTC, calcula el semáforo de 8 indicadores,
+// lo sigue en papel y avisa por ntfy cuando cambia (COMPRA, VENTA o FUERA).
 import './public/sistema.js'; // define globalThis.GoldSys
-import './public/pyramid.js'; // define globalThis.GoldPyr
+import './public/semaforo.js'; // define globalThis.GoldDay
 import SEED_HOURS from './seed-1h.js'; // velas de 1 h antiguas para arrancar el histórico largo
+import SEED_DAYS from './seed-1d.js'; // velas diarias del estudio para arrancar el histórico del semáforo
 
 const ETORO = 'https://public-api.etoro.com';
 const GOLD_ID_FALLBACK = 18;
@@ -118,52 +120,12 @@ const pyrOpts = (env) => ({
   step: +(env.PYR_STEP || 20), maxSteps: +(env.PYR_MAX_STEPS || 5), maxLoss: +(env.PYR_MAX_LOSS || 0), tpPct: +(env.PYR_TP_PCT ?? 5),
 });
 
-// Tus posiciones abiertas de oro (propias, no copiadas).
-async function goldPositions(env) {
-  const demo = String(env.ETORO_ACCOUNT || 'real').toLowerCase() === 'demo';
-  const [r, id] = await Promise.all([etoro(env, `/api/v1/trading/info/${demo ? 'demo' : 'real'}/pnl`), goldId(env)]);
-  if (!r.ok) throw new Error('eToro respondió ' + r.status + ' al leer la cartera');
-  const cp = (await r.json()).clientPortfolio || {};
-  return (cp.positions || []).map(openPosition).filter((p) => +p.instrumentId === +id && !p.copied);
-}
-
-// Detecta la pirámide y avisa de escalones, stop, vuelta a precio medio y tendencia en contra.
-// Devuelve el estado de la pirámide (o null si no hay), para silenciar los avisos normales mientras esté abierta.
-async function pyramidAlert(env, c1, action) {
-  // Precio actual y mínimo/máximo desde la comprobación anterior (como mucho, las últimas 20 velas de 1 min).
-  const lastT = +((await env.STATE.get('pyrT')) || 0);
-  const recent = c1.slice(-20).filter((k) => k.time >= lastT - 60);
-  const price = c1[c1.length - 1].close;
-  const range = recent.length ? { lo: Math.min(...recent.map((k) => k.low)), hi: Math.max(...recent.map((k) => k.high)) } : null;
-  if (!env.ETORO_API_KEY || !env.ETORO_USER_KEY) return { cur: null, text: 'pirámide: sin claves' };
-  const o = pyrOpts(env);
-  const cur = globalThis.GoldPyr.state(await goldPositions(env), price, o);
-  const prev = JSON.parse((await env.STATE.get('pyr')) || 'null');
-  const { alerts, memo } = globalThis.GoldPyr.decide(prev, cur, price, action, o, range);
-  if (alerts.length && ntfyTarget(env)) {
-    for (const a of alerts) await ntfy(env, a); // si ntfy falla, no se guarda y se reintenta en la próxima comprobación
-  }
-  if (memo) await env.STATE.put('pyr', JSON.stringify(memo)); else if (prev) await env.STATE.delete('pyr');
-  await env.STATE.put('pyrT', String(c1[c1.length - 1].time));
-  const text = cur ? `pirámide: ${cur.side} ${cur.steps} esc., medio ${fmt(cur.avg)}` : 'pirámide: no';
-  return { cur, text: text + (alerts.length ? ` (${alerts.length} aviso${alerts.length > 1 ? 's' : ''})` : '') };
-}
-
-// Comprobación ligera entre las de 15 min: solo la pirámide, con el último precio y la última recomendación guardada.
-async function pyramidOnly(env) {
-  if (!env.ETORO_API_KEY || !env.ETORO_USER_KEY) return 'pirámide: sin claves';
-  const c1 = closedOnly(await fetchCandles(env, 8), 'OneMinute');
-  if (!c1.length || Date.now() / 1000 - c1[c1.length - 1].time > 20 * 60) return 'mercado cerrado';
-  const action = actionOf(JSON.parse((await env.STATE.get('sysPaper')) || 'null'));
-  return (await pyramidAlert(env, c1, action)).text;
-}
-
 // ---------- Sistema en dos pasos (velas de 1 h) ----------
 const extraFed = (env) => String(env.FED_DATES || '').split(/[\s,;]+/).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x));
 const madrid = (t, o = { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) =>
   new Date(t * 1000).toLocaleString('es-ES', { timeZone: 'Europe/Madrid', ...o });
 const hm = (t) => madrid(t, { hour: '2-digit', minute: '2-digit' });
-const actionOf = (paper) => (paper && paper.open && paper.open.length ? (paper.open[0].side === 'COMPRA' ? 'COMPRAR' : 'VENDER') : 'ESPERAR');
+const ACTION = { COMPRA: 'COMPRAR', VENTA: 'VENDER', FUERA: 'ESPERAR' };
 
 // Registro de cambios de la señal (para comparar luego con tus operaciones reales).
 async function logAction(env, action, price) {
@@ -171,16 +133,16 @@ async function logAction(env, action, price) {
   const log = JSON.parse((await env.STATE.get('recLog')) || 'null');
   if (!log || action !== prev) {
     const next = log || { start: Math.floor(Date.now() / 1000), items: [] };
-    next.items.push({ t: Math.floor(Date.now() / 1000), a: action, p: price, s: 'dos pasos' });
+    next.items.push({ t: Math.floor(Date.now() / 1000), a: action, p: price, s: 'semáforo' });
     next.items = next.items.slice(-3000);
     await env.STATE.put('recLog', JSON.stringify(next));
   }
   if (action !== prev) await env.STATE.put('recAction', action);
 }
 
-// Al cierre de cada vela de 1 h: calcula los tres pasos, actualiza la prueba en papel y avisa.
-// pyr: estado de tu pirámide (si hay), para no mezclar los avisos de COMPRA/VENTA con los de la pirámide.
-async function systemCheck(env, pyr = null, force = false) {
+// Al cierre de cada vela de 1 h: calcula el paso 1 (¿viene movimiento?) y avisa si entra en "movimiento probable".
+// Las señales de COMPRA/VENTA de 1 h ya no se dan: su prueba en papel queda como archivo (solo se cierra la que siguiera abierta).
+async function systemCheck(env, force = false) {
   // Sin las velas del fin de semana de eToro (el estudio no las tiene).
   const h = globalThis.GoldSys.sessionOnly(closedOnly(await fetchCandles(env, 1000, 'OneHour'), 'OneHour'));
   if (!h.length) return 'sistema: sin velas';
@@ -194,8 +156,13 @@ async function systemCheck(env, pyr = null, force = false) {
   await env.STATE.put('h1', JSON.stringify(globalThis.GoldSys.toRows(hAll)));
   const e = globalThis.GoldSys.evaluate(hAll, { tail: 8, extraFed: extraFed(env) });
   if (!e) return 'sistema: pocas velas';
+  // Archivo de la prueba en papel de 1 h (13 nov – 26 dic 2026): no abre nuevas; cierra la abierta a las 6 h, como siempre.
   const prevPaper = JSON.parse((await env.STATE.get('sysPaper')) || 'null');
-  const { state, events } = globalThis.GoldSys.paper(prevPaper, hAll, e.series);
+  if (prevPaper && prevPaper.open && prevPaper.open.length) {
+    const quiet = e.series.map((o) => o && { ...o, signal: false, baseSignal: false });
+    const { state } = globalThis.GoldSys.paper(prevPaper, hAll, quiet);
+    await env.STATE.put('sysPaper', JSON.stringify(state));
+  }
   const { series, ...snap } = e;
   const out = [`${e.levelText} (${Math.round(e.prob * 100)} %, ${hAll.length} velas)`];
   const can = !!ntfyTarget(env);
@@ -214,21 +181,6 @@ Ahora toca esperar a que empiece: cierre de 1 h por encima de ${f(e.hh)} o por d
     }
   }
   await env.STATE.put('sysLevel', e.level);
-  // 2) Señales y cierres de la prueba en papel
-  for (const ev of events) {
-    const t = ev.trade;
-    if (ev.type === 'open') {
-      out.push('señal ' + t.side);
-      if (can && !pyr) await ntfy(env, { title: `Cortés: ${t.side} oro`, priority: 4, tags: [t.side === 'COMPRA' ? 'chart_with_upwards_trend' : 'chart_with_downwards_trend'],
-        message: `Precio ${f(t.signalPrice)} $. Movimiento probable + ${t.side === 'COMPRA' ? 'ruptura al alza' : 'ruptura a la baja'} a favor de la tendencia diaria.
-Cerrar hacia las ${hm(t.time + 3600 * (1 + globalThis.GoldSys.HOLD_H))} (6 h). Stop orientativo ${f(t.stop)} $ (2 ATR).
-Se sigue en papel: ventaja pequeña y sin demostrar. No es asesoramiento financiero.` });
-    } else {
-      out.push(`cierre ${t.pnl >= 0 ? '+' : ''}${t.pnl} $`);
-      if (can && !pyr) await ntfy(env, { title: `Cortés: cierra la ${t.side.toLowerCase()} de oro`, priority: 3, tags: ['checkered_flag'],
-        message: `Han pasado 6 h. Entrada ${f(t.entry)} $, salida ${f(t.exit)} $: ${t.pnl >= 0 ? '+' : ''}${f(t.pnl)} $ por onza en papel (con 0,5 $ de diferencial).` });
-    }
-  }
   // 3) Víspera de noticia (una vez por noticia, cuando falta menos de 24 h)
   const nx = e.nextEvent;
   if (nx && nx.t - Date.now() / 1000 < 86400 && nx.t > Date.now() / 1000 && can) {
@@ -238,31 +190,84 @@ Se sigue en papel: ventaja pequeña y sin demostrar. No es asesoramiento financi
       await env.STATE.put('newsWarned', String(nx.t)); out.push('aviso de noticia');
     }
   }
-  await env.STATE.put('sysPaper', JSON.stringify(state));
   await env.STATE.put('sys', JSON.stringify({ ...snap, updatedAt: new Date().toISOString() }));
   await env.STATE.put('sysT', String(lastT));
-  await logAction(env, actionOf(state), e.price);
   return 'sistema: ' + out.join(', ');
 }
 
-// Cada 15 min: guarda velas, revisa la pirámide y, en la primera media hora tras el cierre de cada vela de 1 h, el sistema.
+// ---------- Semáforo diario (8 indicadores, cierre de las 22:00 UTC) ----------
+// Un día está cerrado cuando ya ha llegado su última vela de 1 h (la de las 21:00 UTC) o, si no la hay (viernes en verano,
+// festivos), media hora después de las 22:00 UTC.
+function lastFinalDay(hours, now) {
+  const G = globalThis.GoldDay, lastT = hours.length ? hours[hours.length - 1].time : 0;
+  let d = G.dayNum(now);
+  for (let k = 0; k < 10; k++, d--) {
+    if (G.weekday(d) === 0 || G.weekday(d) === 6) continue;
+    const close = G.closeTime(d);
+    if (lastT >= close - 3600 || now >= close + 1800) return d;
+  }
+  return d;
+}
+
+async function dailyCheck(env, force = false) {
+  const G = globalThis.GoldDay, now = Date.now() / 1000;
+  const stored = await env.STATE.get('h1');
+  const hours = globalThis.GoldSys.mergeHours(stored ? JSON.parse(stored) : SEED_HOURS, []);
+  const finalDay = lastFinalDay(hours, now);
+  const done = +((await env.STATE.get('dayLast')) || 0);
+  if (!force && done >= finalDay) return 'semáforo: sin cierre nuevo';
+  // Histórico diario: el guardado (o el del estudio) más los días cerrados hechos con las velas de 1 h de eToro.
+  const d1 = await env.STATE.get('d1');
+  const fromH = G.dailyFromHourly(hours, now).filter((k) => k.day <= finalDay);
+  const days = G.mergeDays(d1 ? JSON.parse(d1) : SEED_DAYS, fromH);
+  await env.STATE.put('d1', JSON.stringify(G.toRows(days)));
+  const prev = JSON.parse((await env.STATE.get('dayPaper')) || 'null');
+  const lastDone = prev && prev.lastDay != null ? prev.lastDay : days[days.length - 1].day - 1;
+  const tail = Math.max(3, days.filter((k) => k.day > lastDone).length + 1);
+  const e = G.evaluate(days, { tail });
+  if (!e) return 'semáforo: pocos días';
+  const { state, events } = G.paper(prev, e.series);
+  const out = [`${e.date} ${e.side} (voto ${e.score >= 0 ? '+' : ''}${e.score.toFixed(2)}${e.veto ? ', veto' : ''})`];
+  const can = !!ntfyTarget(env), f = (x) => fmt(x, 2);
+  const votes = e.rules.map((r) => `${r.vote > 0 ? '↑' : r.vote < 0 ? '↓' : '·'} ${r.short}`).join('\n');
+  const why = e.veto ? `Los indicadores dicen ${e.rawSide}, pero la volatilidad está en el 10 % más alto del último año: fuera.` : `Voto ${e.score >= 0 ? '+' : ''}${e.score.toFixed(2)} (COMPRA por encima de +0,5, VENTA por debajo de −0,5).`;
+  const size = 'Prueba en papel. Para tu límite del 10 %: como mucho la mitad del saldo sin apalancamiento (o un 2,5 % a x20). No es asesoramiento financiero.';
+  const opened = events.find((x) => x.type === 'open'), closed = events.find((x) => x.type === 'close');
+  if (opened || closed || events.some((x) => x.type === 'start')) {
+    const last = events[events.length - 1].day;
+    const title = opened ? `Cortés: semáforo en ${opened.trade.side} de oro` : 'Cortés: semáforo FUERA, cierra el oro';
+    const lines = [];
+    if (closed) lines.push(`Cierra la ${closed.trade.side.toLowerCase()} de ${f(closed.trade.entry)} $ a ${f(closed.trade.exit)} $: ${closed.trade.pnl >= 0 ? '+' : ''}${f(closed.trade.pnl)} $ por onza en papel (${closed.trade.pct >= 0 ? '+' : ''}${closed.trade.pct.toFixed(2)} %, con diferencial y comisión nocturna).`);
+    if (opened) lines.push(`${opened.trade.side} a ${f(opened.trade.entry)} $ (cierre del ${opened.trade.date}). Se mantiene días o semanas, hasta que el semáforo cambie.`);
+    if (!opened && !closed) lines.push(`Empieza la prueba en papel: hoy el semáforo dice FUERA (cierre ${f(last.close)} $).`);
+    lines.push(why, votes, size);
+    if (can && last.day === e.day) await ntfy(env, { title, priority: 4, tags: [opened ? (opened.trade.side === 'COMPRA' ? 'green_circle' : 'red_circle') : 'white_circle'], message: lines.join('\n') });
+    out.push(opened ? 'entra ' + opened.trade.side : 'sale');
+  }
+  await env.STATE.put('dayPaper', JSON.stringify(state));
+  const { series, ...snap } = e;
+  await env.STATE.put('day', JSON.stringify({ ...snap, days: days.length, firstDay: G.isoDay(days[0].day), updatedAt: new Date().toISOString() }));
+  await env.STATE.put('dayLast', String(finalDay));
+  await logAction(env, ACTION[e.side], e.close);
+  return 'semáforo: ' + out.join(', ');
+}
+
+// Cada 15 min: guarda velas y, en la primera media hora tras el cierre de cada vela de 1 h, el paso 1 y el semáforo diario.
 async function checkAndNotify(env, force = false) {
   const raw1 = await fetchCandles(env, 1000);
   await storeHistory(env, raw1);
   const c1 = closedOnly(raw1, 'OneMinute');
   if (!c1.length || Date.now() / 1000 - c1[c1.length - 1].time > 20 * 60) return 'mercado cerrado';
-  // Cada parte por separado: un fallo en una (p. ej. ntfy) no impide las demás.
-  const action = actionOf(JSON.parse((await env.STATE.get('sysPaper')) || 'null'));
-  const p = await pyramidAlert(env, c1, action).catch((e) => ({ cur: null, text: 'pirámide: ERROR ' + e.message }));
-  const s = force || new Date().getUTCMinutes() < 35 ? await systemCheck(env, p.cur, force).catch((e) => 'sistema: ERROR ' + e.message) : 'sistema: espera a la próxima hora';
-  return p.text + ' · ' + s;
+  if (!force && new Date().getUTCMinutes() >= 35) return 'espera a la próxima hora';
+  // Cada parte por separado: un fallo en una (p. ej. ntfy) no impide la otra. El semáforo usa las velas de 1 h que guarda systemCheck.
+  const s = await systemCheck(env, force).catch((e) => 'sistema: ERROR ' + e.message);
+  const d = await dailyCheck(env).catch((e) => 'semáforo: ERROR ' + e.message);
+  return s + ' · ' + d;
 }
 
-// El cron va cada 5 min: la comprobación completa en la primera de cada cuarto de hora, y en las otras solo la pirámide.
 async function runCron(env, time = Date.now()) {
   let result, ok = true;
-  const full = new Date(time).getUTCMinutes() % 15 < 5;
-  try { result = full ? await checkAndNotify(env, time === 0) : await pyramidOnly(env); } catch (e) { ok = false; result = 'ERROR ' + e.message; }
+  try { result = await checkAndNotify(env, time === 0); } catch (e) { ok = false; result = 'ERROR ' + e.message; }
   if (result.includes('ERROR')) ok = false;
   await env.STATE.put('cronLast', JSON.stringify({ t: new Date().toISOString(), ok, result })).catch(() => {});
   (ok ? console.log : console.error)('cron:', result);
@@ -278,7 +283,7 @@ async function status(env) {
     etoroKeys: Boolean(env.ETORO_API_KEY && env.ETORO_USER_KEY),
     cronLast: JSON.parse(cron || 'null'), ntfyLast: JSON.parse(last || 'null'),
     sysLevel: await env.STATE.get('sysLevel'), recAction: await env.STATE.get('recAction'),
-    pyramid: { ...pyrOpts(env), last: JSON.parse((await env.STATE.get('pyr')) || 'null') },
+    dayLast: await env.STATE.get('dayLast'),
   };
 }
 
@@ -390,7 +395,16 @@ export default {
     if (url.pathname.endsWith('/api/recs')) {
       return new Response((await env.STATE.get('recLog')) || 'null', { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
-    // Sistema en dos pasos: último cálculo y prueba en papel.
+    // Semáforo diario: último cálculo (votos, veto, posición) y su prueba en papel.
+    if (url.pathname.endsWith('/api/semaforo')) {
+      const [day, paper] = await Promise.all([env.STATE.get('day'), env.STATE.get('dayPaper')]);
+      return new Response(`{"day":${day || 'null'},"paper":${paper || 'null'}}`, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+    // Histórico diario del semáforo (filas [día, o, h, l, c], día = días desde 1970).
+    if (url.pathname.endsWith('/api/days')) {
+      return new Response((await env.STATE.get('d1')) || JSON.stringify(SEED_DAYS), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+    // Paso 1 (movimiento probable, velas de 1 h) y archivo de la prueba en papel de las señales de 1 h.
     if (url.pathname.endsWith('/api/sistema')) {
       const [sys, paper] = await Promise.all([env.STATE.get('sys'), env.STATE.get('sysPaper')]);
       return new Response(`{"sys":${sys || 'null'},"paper":${paper || 'null'}}`, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
@@ -424,4 +438,4 @@ export default {
   },
 };
 
-export { checkAndNotify, systemCheck, runCron, ntfyTarget, status, pyramidAlert };
+export { checkAndNotify, systemCheck, dailyCheck, lastFinalDay, runCron, ntfyTarget, status };
