@@ -192,6 +192,18 @@
   // Agrupa velas (time en segundos) en velas de `minutes` minutos.
   // eToro da como mucho 1.000 velas de 1 h (unas 6 semanas), pero el umbral de "movimiento probable" mira 60 días atrás.
   // Une las velas recibidas con un histórico más antiguo (filas [t, o, h, l, c]): solo añade las anteriores a la primera recibida.
+  // eToro da velas del oro también el fin de semana (casi planas). El estudio (Dukascopy) no las tiene: el mercado cierra
+  // el viernes a las 17 h de Nueva York y abre el domingo a las 18 h. Se quitan para que el ATR, la ruptura de 20 velas,
+  // las bandas y el umbral se calculen como en el estudio.
+  function inSession(t) {
+    const d = new Date(t * 1000), wd = d.getUTCDay(), h = d.getUTCHours(), dst = usDst(t);
+    if (wd === 6) return false;
+    if (wd === 5) return h < (dst ? 21 : 22);
+    if (wd === 0) return h >= (dst ? 22 : 23);
+    return true;
+  }
+  const sessionOnly = (candles) => candles.filter((k) => inSession(k.time));
+
   function mergeHours(rows, candles, keep = HOURS_KEEP) {
     const first = candles.length ? candles[0].time : Infinity;
     const older = (rows || []).filter((r) => r[0] < first).map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4] }));
@@ -209,5 +221,5 @@
     return out;
   }
 
-  root.GoldSys = { HOURS_KEEP, mergeHours, toRows, HOLD_H, SPREAD, STOP_ATR, BIG_BAR, LEVEL_TXT, MODEL, HOUR, events, series, evaluate, paper, stats, resample, usDst };
+  root.GoldSys = { HOURS_KEEP, mergeHours, toRows, inSession, sessionOnly, HOLD_H, SPREAD, STOP_ATR, BIG_BAR, LEVEL_TXT, MODEL, HOUR, events, series, evaluate, paper, stats, resample, usDst };
 })(typeof window !== 'undefined' ? window : globalThis);
