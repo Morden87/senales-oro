@@ -6,6 +6,7 @@
 // Señal COMPRA/VENTA solo si ① está en "Movimiento probable", ② empieza y su dirección coincide con ③. Se cierra a las 6 h.
 // Estudio: impulso-oro/cero/ (velas de 1 h dic 2021 – oct 2026). Ventaja pequeña y sin demostrar: se sigue en papel.
 (function (root) {
+  const HOURS_KEEP = 2000; // velas de 1 h con las que calcular: 200 de arranque + 60 días de umbral (1.440) y margen
   const HOLD_H = 6, SPREAD = 0.5, BIG_BAR = 1.2, DON = 20, STOP_ATR = 2, QUANT = 0.8, QWIN = 24 * 60;
   // Movimiento medio de cada hora UTC (rango de la vela / ATR de 5 días), 2022-2026.
   const HOUR = [0.854, 1.182, 0.896, 0.728, 0.611, 0.859, 0.952, 1.03, 1.018, 0.896, 0.881, 0.933, 1.475, 1.828, 1.761, 1.432,
@@ -189,6 +190,15 @@
   }
 
   // Agrupa velas (time en segundos) en velas de `minutes` minutos.
+  // eToro da como mucho 1.000 velas de 1 h (unas 6 semanas), pero el umbral de "movimiento probable" mira 60 días atrás.
+  // Une las velas recibidas con un histórico más antiguo (filas [t, o, h, l, c]): solo añade las anteriores a la primera recibida.
+  function mergeHours(rows, candles, keep = HOURS_KEEP) {
+    const first = candles.length ? candles[0].time : Infinity;
+    const older = (rows || []).filter((r) => r[0] < first).map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4] }));
+    return older.concat(candles).slice(-keep);
+  }
+  const toRows = (candles) => candles.map((k) => [k.time, k.open, k.high, k.low, k.close]);
+
   function resample(candles, minutes) {
     const sec = minutes * 60, out = [];
     for (const k of candles) {
@@ -199,5 +209,5 @@
     return out;
   }
 
-  root.GoldSys = { HOLD_H, SPREAD, STOP_ATR, BIG_BAR, LEVEL_TXT, MODEL, HOUR, events, series, evaluate, paper, stats, resample, usDst };
+  root.GoldSys = { HOURS_KEEP, mergeHours, toRows, HOLD_H, SPREAD, STOP_ATR, BIG_BAR, LEVEL_TXT, MODEL, HOUR, events, series, evaluate, paper, stats, resample, usDst };
 })(typeof window !== 'undefined' ? window : globalThis);
