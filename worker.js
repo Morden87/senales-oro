@@ -181,7 +181,8 @@ async function logAction(env, action, price) {
 // Al cierre de cada vela de 1 h: calcula los tres pasos, actualiza la prueba en papel y avisa.
 // pyr: estado de tu pirámide (si hay), para no mezclar los avisos de COMPRA/VENTA con los de la pirámide.
 async function systemCheck(env, pyr = null, force = false) {
-  const h = closedOnly(await fetchCandles(env, 1000, 'OneHour'), 'OneHour');
+  // Sin las velas del fin de semana de eToro (el estudio no las tiene).
+  const h = globalThis.GoldSys.sessionOnly(closedOnly(await fetchCandles(env, 1000, 'OneHour'), 'OneHour'));
   if (!h.length) return 'sistema: sin velas';
   const lastT = h[h.length - 1].time;
   const done = +((await env.STATE.get('sysT')) || 0);

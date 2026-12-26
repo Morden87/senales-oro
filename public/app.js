@@ -199,7 +199,7 @@
   function render(res) {
     const { candles, live, label } = res;
     const now = Date.now() / 1000;
-    const closed = SYS.mergeHours(slow.hours, candles.filter((k) => k.time + 3600 <= now));
+    const closed = SYS.mergeHours(slow.hours, SYS.sessionOnly(candles.filter((k) => k.time + 3600 <= now)));
     if (closed.length < 400) throw new Error('Pocas velas de 1 h recibidas (' + closed.length + '). El mercado puede estar cerrado.');
     $('src').textContent = label;
     const e = SYS.evaluate(closed, { tail: 48 });
