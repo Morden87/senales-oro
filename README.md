@@ -17,6 +17,7 @@ Con los tres pasos (unas 5 señales por semana, salida a las 6 h, 0,5 $ de difer
 - Junto a cada señal muestra la entrada, la hora de cierre (6 h) y un stop orientativo de 2 ATR. En el estudio, un stop de 2-3 ATR apenas cambiaba el resultado; sirve para limitar una mala racha.
 - **Seguimiento en papel** (en el servidor): cada señal entra en la apertura de la vela siguiente y se cierra con el cierre de la 6.ª vela, con 0,5 $ de diferencial. Mientras hay una abierta no se abre otra. Al lado se anota la misma ruptura sin el paso 1, para comparar. Regla: tras unas 60 señales (unos 3 meses), si la media no supera +0,1 ATR por operación, se retira. `GET /api/sistema` devuelve el último cálculo y el papel.
 - Calendario: el NFP se calcula solo (primer viernes del mes, 14:30 en España). Las fechas de la Fed (de federalreserve.gov; las de 2027 son provisionales) están en `public/sistema.js`. Para añadir más, usa la variable `FED_DATES` con fechas `AAAA-MM-DD` separadas por comas. La inflación (IPC) no se incluye.
+- **Histórico largo**: eToro da como mucho 1.000 velas de 1 h por petición (unas 6 semanas), y con tan poco el umbral de *Movimiento probable* (que mira los 60 días anteriores) salía distinto del estudio: del 13 nov al 11 dic de 2026, 29 operaciones y −34 $/onza en vez de 34 y +138 $. Por eso el Worker guarda en KV (`h1`) las últimas 2.000 velas de 1 h, uniendo cada hora las que da eToro con las guardadas. La primera vez arranca con `seed-1h.js` (velas de Dukascopy de sep a dic de 2026). `GET /api/hours` las devuelve y la app las une a las suyas, para calcular lo mismo que el servidor.
 - Toda la lógica está en `public/sistema.js`, sin red. La usan el Worker y la app, así que los dos calculan lo mismo. Se comprobó que da exactamente las mismas 1.336 señales que el estudio en Python.
 
 ## Claves de eToro
@@ -63,7 +64,7 @@ Cada 15 min el servidor guarda las velas de 1 min en KV (una clave por día, 30 
 
 ## Avisos por ntfy
 
-El cron de Cloudflare va cada 5 min (`*/5 * * * *`). Una de cada tres veces (cada 15 min) el Worker guarda las velas de 1 min y revisa tu pirámide. En la primera media hora tras el cierre de cada vela de 1 h, además, calcula los tres pasos con las últimas 1.000 velas de 1 h (unas 6 semanas), actualiza el papel y avisa por ntfy de esto:
+El cron de Cloudflare va cada 5 min (`*/5 * * * *`). Una de cada tres veces (cada 15 min) el Worker guarda las velas de 1 min y revisa tu pirámide. En la primera media hora tras el cierre de cada vela de 1 h, además, calcula los tres pasos con las últimas 2.000 velas de 1 h (unos 4 meses), actualiza el papel y avisa por ntfy de esto:
 
 - **"Atento: movimiento probable"** al pasar a ese nivel, como mucho 2 al día, con los niveles de ruptura que vigilar.
 - **"COMPRA / VENTA oro"** con el precio, la hora de cierre y el stop orientativo.
@@ -99,4 +100,5 @@ También funciona como web estática (GitHub Pages, Netlify…) con las claves e
 
 - `public/` la app: `index.html`, `app.js` (interfaz), `sistema.js` (los tres pasos, el papel y el calendario, sin red), `data.js` (eToro y Binance), `review.js` e `indicators.js` (comparación con tus operaciones; `indicators.js` solo recalcula la recomendación antigua para operaciones anteriores al registro), `sw.js`, `manifest.webmanifest`, iconos, `lwc.js` (TradingView Lightweight Charts 4.2.0, Apache-2.0).
 - `public/pyramid.js` lógica de la pirámide (estado, TP y avisos, sin red).
+- `seed-1h.js` velas de 1 h antiguas para arrancar el histórico largo (solo se usan hasta que KV tiene el suyo).
 - `worker.js`, `wrangler.toml` intermediario, avisos ntfy programados y despliegue en Cloudflare.

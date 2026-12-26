@@ -4,6 +4,7 @@
 // sistema en dos pasos (¿viene movimiento? → ¿ha empezado? → ¿hacia dónde?), lo sigue en papel y avisa por ntfy.
 import './public/sistema.js'; // define globalThis.GoldSys
 import './public/pyramid.js'; // define globalThis.GoldPyr
+import SEED_HOURS from './seed-1h.js'; // velas de 1 h antiguas para arrancar el histórico largo
 
 const ETORO = 'https://public-api.etoro.com';
 const GOLD_ID_FALLBACK = 18;
@@ -185,12 +186,17 @@ async function systemCheck(env, pyr = null, force = false) {
   const lastT = h[h.length - 1].time;
   const done = +((await env.STATE.get('sysT')) || 0);
   if (!force && done === lastT) return 'sistema: sin vela nueva';
-  const e = globalThis.GoldSys.evaluate(h, { tail: 8, extraFed: extraFed(env) });
+  // eToro da como mucho 1.000 velas; se completan con el histórico guardado (o, la primera vez, con seed-1h.js) hasta 2.000,
+  // para que el umbral de 60 días y la tendencia diaria se calculen como en el estudio.
+  const stored = await env.STATE.get('h1');
+  const hAll = globalThis.GoldSys.mergeHours(stored ? JSON.parse(stored) : SEED_HOURS, h);
+  await env.STATE.put('h1', JSON.stringify(globalThis.GoldSys.toRows(hAll)));
+  const e = globalThis.GoldSys.evaluate(hAll, { tail: 8, extraFed: extraFed(env) });
   if (!e) return 'sistema: pocas velas';
   const prevPaper = JSON.parse((await env.STATE.get('sysPaper')) || 'null');
-  const { state, events } = globalThis.GoldSys.paper(prevPaper, h, e.series);
+  const { state, events } = globalThis.GoldSys.paper(prevPaper, hAll, e.series);
   const { series, ...snap } = e;
-  const out = [`${e.levelText} (${Math.round(e.prob * 100)} %)`];
+  const out = [`${e.levelText} (${Math.round(e.prob * 100)} %, ${hAll.length} velas)`];
   const can = !!ntfyTarget(env);
   const f = (x) => fmt(x, 2);
   // 1) Aviso de movimiento probable (al entrar en ese nivel, como mucho 2 al día)
@@ -375,6 +381,10 @@ export default {
       } catch (e) { return json({ ok: false, error: e.message, status: await status(env) }, 502); }
       const run = url.searchParams.get('run') ? await runCron(env, 0) : null; // 0: siempre la comprobación completa
       return json({ ok: true, run, status: await status(env) });
+    }
+    // Histórico de velas de 1 h (hasta 2.000, filas [t, o, h, l, c]): la app lo une a las 1.000 que da eToro.
+    if (url.pathname.endsWith('/api/hours')) {
+      return new Response((await env.STATE.get('h1')) || JSON.stringify(SEED_HOURS), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
     if (url.pathname.endsWith('/api/recs')) {
       return new Response((await env.STATE.get('recLog')) || 'null', { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
