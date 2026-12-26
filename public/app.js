@@ -57,8 +57,10 @@
   let dayLine = null;
   function renderDay(px) {
     const j = slow.day, d = j && j.day, p = j && j.paper;
-    if (!cfg.proxy) { $('dAct').textContent = '—'; $('dWhy').textContent = 'El semáforo lo calcula tu servidor de Cloudflare una vez al día: solo se ve conectado a él.'; return; }
-    if (!d) { $('dAct').textContent = '—'; $('dWhy').textContent = 'Todavía no hay cálculo: el servidor lo hace en el próximo cierre diario (22:00 UTC) o en unos minutos tras publicar esta versión.'; return; }
+    const none = (txt) => { const a = $('dAct'); a.textContent = 'SIN CALCULAR'; a.className = 'act FUERA'; a.style.fontSize = '26px'; $('dWhy').textContent = txt; $('dRules').innerHTML = ''; $('dTrade').style.display = 'none'; $('dVeto').textContent = ''; $('dNext').textContent = ''; };
+    $('dAct').style.fontSize = '';
+    if (!cfg.proxy) return none('El semáforo lo calcula tu servidor de Cloudflare una vez al día: solo se ve conectado a él.');
+    if (!d) return none('El servidor todavía no ha guardado ningún voto. No significa ESPERAR: lo calcula tras cada cierre diario (22:00 UTC) y en la primera comprobación después de publicar esta versión.');
     const act = $('dAct'); act.textContent = ACT[d.side]; act.className = 'act ' + d.side;
     $('dWhy').textContent = d.veto ? `Los indicadores dicen ${d.rawSide}, pero la volatilidad está en el 10 % más alto del último año: fuera hasta que baje.`
       : d.side === 'FUERA' ? `Voto ${signed(d.score)}: no llega a ±0,5, así que fuera del mercado.` : `Voto ${signed(d.score)}: ${d.side === 'COMPRA' ? 'la mayoría de indicadores, al alza' : 'la mayoría de indicadores, a la baja'}. Se mantiene días o semanas.`;
@@ -285,6 +287,7 @@
     if (!s.etoroKeys) out.push('Faltan las claves de eToro en Cloudflare.');
     out.push(s.cronLast ? `Última comprobación automática ${ago(s.cronLast.t)}: ${s.cronLast.result}.` : 'El servidor aún no ha registrado ninguna comprobación automática (o es anterior a esta versión).');
     if (s.cronLast && Date.now() - Date.parse(s.cronLast.t) > 40 * 60000) out.push('⚠︎ Lleva más de 40 min sin comprobar: revisa en Cloudflare que el Worker tenga el cron activo y no dé errores (con el mercado cerrado es normal).');
+    if (s.ntfyQueue && s.ntfyQueue.length) out.push(`⚠︎ ${s.ntfyQueue.length} aviso(s) en cola porque ntfy los rechazó; se reintentan cada 15 min: ${s.ntfyQueue.map((m) => '«' + m.title + '»').join(', ')}.`);
     if (s.ntfyLast) out.push(`Último aviso ${ago(s.ntfyLast.t)}: «${s.ntfyLast.title}» ${s.ntfyLast.ok ? 'enviado' : 'FALLÓ: ' + s.ntfyLast.error}.`);
     out.push('Se avisa de: cambios del semáforo diario (COMPRA, VENTA o FUERA, tras el cierre de las 22:00 UTC), movimiento probable (como mucho 2 al día) y víspera de NFP o Fed.');
     return out.join(' ');

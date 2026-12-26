@@ -114,6 +114,34 @@ async function ntfy(env, { title, message, tags, priority }) {
   if (error) throw new Error(error);
 }
 
+// Avisos que no deben frenar nada: si ntfy falla (p. ej. 429, cupo diario agotado), el cálculo se guarda igual y el aviso
+// queda en cola (KV ntfyQueue) para reintentarlo en las siguientes comprobaciones mientras siga vigente (`ttl` segundos).
+// `kind`: un aviso nuevo del mismo tipo sustituye al que esperaba en cola (p. ej. el semáforo ha vuelto a cambiar).
+async function notifyLater(env, msg, ttl, kind = null) {
+  if (!ntfyTarget(env)) return false;
+  try { await ntfy(env, msg); return true; } catch (e) {
+    const q = JSON.parse((await env.STATE.get('ntfyQueue')) || '[]').filter((m) => !kind || m.kind !== kind);
+    q.push({ kind, ...msg, until: Math.floor(Date.now() / 1000) + ttl, error: e.message.slice(0, 200) });
+    await env.STATE.put('ntfyQueue', JSON.stringify(q.slice(-10)));
+    return false;
+  }
+}
+// Reintenta los avisos en cola (los caducados se descartan). Devuelve un texto para el registro del cron.
+async function flushQueue(env) {
+  const raw = await env.STATE.get('ntfyQueue');
+  if (!raw || raw === '[]') return '';
+  const now = Date.now() / 1000, left = [];
+  let sent = 0, dropped = 0;
+  for (const m of JSON.parse(raw)) {
+    if (m.until < now) { dropped++; continue; }
+    if (left.length) { left.push(m); continue; } // si uno falla, los demás esperan (mismo orden)
+    const { until, error, kind, ...msg } = m;
+    try { await ntfy(env, msg); sent++; } catch (e) { left.push({ ...m, error: e.message.slice(0, 200) }); }
+  }
+  await env.STATE.put('ntfyQueue', JSON.stringify(left));
+  return `cola de avisos: ${sent} enviados, ${left.length} pendientes${dropped ? `, ${dropped} caducados` : ''}`;
+}
+
 // ---------- Pirámide de posiciones (lee tu cartera de eToro, solo lectura) ----------
 const pyrOpts = (env) => ({
   mode: String(env.PYR_MODE || 'contra').toLowerCase() === 'favor' ? 'favor' : 'contra',
@@ -172,12 +200,12 @@ async function systemCheck(env, force = false) {
   if (e.level === 'ALTO' && prevLevel !== 'ALTO' && can) {
     const day = new Date().toISOString().slice(0, 10), cnt = JSON.parse((await env.STATE.get('sysAlertDay')) || '{}');
     if ((cnt.day === day ? cnt.n : 0) < 2) {
-      await ntfy(env, { title: 'Cortés: atento, movimiento probable en el oro', priority: 4, tags: ['zap'],
+      const ok = await notifyLater(env, { title: 'Cortés: atento, movimiento probable en el oro', priority: 4, tags: ['zap'],
         message: `Precio ${f(e.price)} $. Probabilidad de moverse más de un 0,8 % en 6 h: ${Math.round(e.prob * 100)} %.
 Por: ${e.reasons.join(', ') || 'varias medidas'}.
-Ahora toca esperar a que empiece: cierre de 1 h por encima de ${f(e.hh)} o por debajo de ${f(e.ll)}, o una vela de más de ${f(e.bigBar)} $. Tendencia diaria ${e.trend}.` });
+Ahora toca esperar a que empiece: cierre de 1 h por encima de ${f(e.hh)} o por debajo de ${f(e.ll)}, o una vela de más de ${f(e.bigBar)} $. Tendencia diaria ${e.trend}.` }, 2 * 3600); // pasado un par de horas ya no sirve
       await env.STATE.put('sysAlertDay', JSON.stringify({ day, n: (cnt.day === day ? cnt.n : 0) + 1 }));
-      out.push('aviso de movimiento');
+      out.push(ok ? 'aviso de movimiento' : 'aviso de movimiento EN COLA (ntfy falló)');
     }
   }
   await env.STATE.put('sysLevel', e.level);
@@ -185,9 +213,9 @@ Ahora toca esperar a que empiece: cierre de 1 h por encima de ${f(e.hh)} o por d
   const nx = e.nextEvent;
   if (nx && nx.t - Date.now() / 1000 < 86400 && nx.t > Date.now() / 1000 && can) {
     if (+((await env.STATE.get('newsWarned')) || 0) !== nx.t) {
-      await ntfy(env, { title: `Cortés: ${nx.name} ${madrid(nx.t, { weekday: 'long' })} a las ${hm(nx.t + 1800)}`, priority: 3, tags: ['calendar'],
-        message: `Suele mover mucho el oro (la vela de la noticia es 2-4 veces la normal). Hacia dónde, no se sabe de antemano: espera a la señal o no operes justo antes.` });
-      await env.STATE.put('newsWarned', String(nx.t)); out.push('aviso de noticia');
+      const ok = await notifyLater(env, { title: `Cortés: ${nx.name} ${madrid(nx.t, { weekday: 'long' })} a las ${hm(nx.t + 1800)}`, priority: 3, tags: ['calendar'],
+        message: `Suele mover mucho el oro (la vela de la noticia es 2-4 veces la normal). Hacia dónde, no se sabe de antemano: no operes justo antes.` }, Math.max(0, Math.floor(nx.t - Date.now() / 1000)));
+      await env.STATE.put('newsWarned', String(nx.t)); out.push(ok ? 'aviso de noticia' : 'aviso de noticia EN COLA (ntfy falló)');
     }
   }
   await env.STATE.put('sys', JSON.stringify({ ...snap, updatedAt: new Date().toISOString() }));
@@ -232,6 +260,12 @@ async function dailyCheck(env, force = false) {
   const votes = e.rules.map((r) => `${r.vote > 0 ? '↑' : r.vote < 0 ? '↓' : '·'} ${r.short}`).join('\n');
   const why = e.veto ? `Los indicadores dicen ${e.rawSide}, pero la volatilidad está en el 10 % más alto del último año: fuera.` : `Voto ${e.score >= 0 ? '+' : ''}${e.score.toFixed(2)} (COMPRA por encima de +0,5, VENTA por debajo de −0,5).`;
   const size = 'Prueba en papel. Para tu límite del 10 %: como mucho la mitad del saldo sin apalancamiento (o un 2,5 % a x20). No es asesoramiento financiero.';
+  // Primero se guarda el cálculo y el papel; el aviso va después y, si ntfy falla, queda en cola sin perder nada.
+  await env.STATE.put('dayPaper', JSON.stringify(state));
+  const { series, ...snap } = e;
+  await env.STATE.put('day', JSON.stringify({ ...snap, days: days.length, firstDay: G.isoDay(days[0].day), updatedAt: new Date().toISOString() }));
+  await env.STATE.put('dayLast', String(finalDay));
+  await logAction(env, ACTION[e.side], e.close);
   const opened = events.find((x) => x.type === 'open'), closed = events.find((x) => x.type === 'close');
   if (opened || closed || events.some((x) => x.type === 'start')) {
     const last = events[events.length - 1].day;
@@ -241,14 +275,11 @@ async function dailyCheck(env, force = false) {
     if (opened) lines.push(`${opened.trade.side} a ${f(opened.trade.entry)} $ (cierre del ${opened.trade.date}). Se mantiene días o semanas, hasta que el semáforo cambie.`);
     if (!opened && !closed) lines.push(`Empieza la prueba en papel: hoy el semáforo dice FUERA (cierre ${f(last.close)} $).`);
     lines.push(why, votes, size);
-    if (can && last.day === e.day) await ntfy(env, { title, priority: 4, tags: [opened ? (opened.trade.side === 'COMPRA' ? 'green_circle' : 'red_circle') : 'white_circle'], message: lines.join('\n') });
-    out.push(opened ? 'entra ' + opened.trade.side : 'sale');
+    // Si ntfy falla, se reintenta hasta 7 días, hasta que el semáforo vuelva a cambiar (ese aviso sustituye a este).
+    const ok = can && last.day === e.day ? await notifyLater(env, { title, priority: 4, tags: [opened ? (opened.trade.side === 'COMPRA' ? 'green_circle' : 'red_circle') : 'white_circle'], message: lines.join('\n') },
+      7 * 86400, 'semaforo') : null;
+    out.push((opened ? 'entra ' + opened.trade.side : 'sale') + (ok === false ? ' (aviso EN COLA: ntfy falló)' : ''));
   }
-  await env.STATE.put('dayPaper', JSON.stringify(state));
-  const { series, ...snap } = e;
-  await env.STATE.put('day', JSON.stringify({ ...snap, days: days.length, firstDay: G.isoDay(days[0].day), updatedAt: new Date().toISOString() }));
-  await env.STATE.put('dayLast', String(finalDay));
-  await logAction(env, ACTION[e.side], e.close);
   return 'semáforo: ' + out.join(', ');
 }
 
@@ -258,11 +289,12 @@ async function checkAndNotify(env, force = false) {
   await storeHistory(env, raw1);
   const c1 = closedOnly(raw1, 'OneMinute');
   if (!c1.length || Date.now() / 1000 - c1[c1.length - 1].time > 20 * 60) return 'mercado cerrado';
-  if (!force && new Date().getUTCMinutes() >= 35) return 'espera a la próxima hora';
-  // Cada parte por separado: un fallo en una (p. ej. ntfy) no impide la otra. El semáforo usa las velas de 1 h que guarda systemCheck.
+  const q = await flushQueue(env).catch((e) => 'cola de avisos: ERROR ' + e.message);
+  if (!force && new Date().getUTCMinutes() >= 35) return 'espera a la próxima hora' + (q ? ' · ' + q : '');
+  // Cada parte por separado: un fallo en una no impide la otra. El semáforo usa las velas de 1 h que guarda systemCheck.
   const s = await systemCheck(env, force).catch((e) => 'sistema: ERROR ' + e.message);
   const d = await dailyCheck(env).catch((e) => 'semáforo: ERROR ' + e.message);
-  return s + ' · ' + d;
+  return [s, d, q].filter(Boolean).join(' · ');
 }
 
 async function runCron(env, time = Date.now()) {
@@ -284,6 +316,7 @@ async function status(env) {
     cronLast: JSON.parse(cron || 'null'), ntfyLast: JSON.parse(last || 'null'),
     sysLevel: await env.STATE.get('sysLevel'), recAction: await env.STATE.get('recAction'),
     dayLast: await env.STATE.get('dayLast'),
+    ntfyQueue: JSON.parse((await env.STATE.get('ntfyQueue')) || '[]').map((m) => ({ title: m.title, until: new Date(m.until * 1000).toISOString(), error: m.error })),
   };
 }
 
