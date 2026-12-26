@@ -1,25 +1,41 @@
-# Cortés · el oro en dos pasos
+# Cortés · semáforo diario del oro
 
-Web app (PWA) para Android que lee las velas de 1 h del oro (instrumento GOLD) desde la API pública de eToro y responde, en orden, a tres preguntas: **¿viene un movimiento fuerte?**, **¿ha empezado?** y **¿hacia dónde?** Solo da **COMPRA** o **VENTA** cuando coinciden las tres.
+Web app (PWA) para Android que lee las velas del oro (instrumento GOLD) desde la API pública de eToro. Una vez al día, al cierre de las 22:00 UTC, **8 indicadores de tendencia votan** COMPRA, VENTA o FUERA. Además avisa cuando es probable un **movimiento fuerte** en las próximas horas.
 
 > No es asesoramiento financiero. La app solo avisa y anota en papel; nunca opera.
 
-## Qué hace
+## Semáforo diario (desde el 26 dic 2026)
 
-El planteamiento sale de un estudio con velas de 1 h de XAU/USD de dic 2021 a oct 2026 (Dukascopy). Las medidas se ajustaron con 2022-24 y se comprobaron con 2025-26. Los scripts están en la carpeta del proyecto `impulso-oro/cero/`.
+Sale del estudio de la carpeta del proyecto `indicadores-oro-5y/` (59 reglas diarias; se eligió con 2022-24 y se comprobó con 2025-26 y con 2012-17). Ninguna regla sola pasó todas las pruebas; el voto de estas 8, sí en los años recientes:
 
-1. **¿Viene movimiento?** Calcula la probabilidad de que el oro se aleje más de un 0,8 % en las 6 h siguientes. Usa pesos fijos sobre ocho medidas: la volatilidad (ATR de 1 h y de 5 días, en % del precio), la actividad típica de la hora que empieza, si hay una noticia NFP o de la Fed (en las próximas 2 h o en las 3 últimas), el rango de la última vela, si la vela es muy estrecha (NR7) y la anchura de las bandas de Bollinger. Niveles: *Tranquilo*, *Atento* y *Movimiento probable*. Este último es el 20 % de horas más altas de las semanas anteriores. Con ese aviso, un movimiento fuerte fue unas 2,5 veces más probable (en 2025-26, el 58 % frente al 21 % y el 78 % frente al 42 %; AUC 0,74).
-2. **¿Ha empezado?** Una vela de 1 h cierra por encima del máximo o por debajo del mínimo de las 20 anteriores, o es una vela de más de 1,2 ATR. Solo cuenta con el paso 1 en *Movimiento probable*.
-3. **¿Hacia dónde?** La tendencia diaria: el cierre diario frente a su EMA 20, hasta el día anterior. De 19 medidas de dirección probadas, fue la única que aguantó casi todos los años. Seguir la dirección de la propia ruptura perdía.
+| Indicador | Peso |
+|---|---|
+| Cambio de mes (del 26 al 3; solo compra) | 0,4675 |
+| Precio frente a la nube de Ichimoku | 0,415 |
+| Ruptura del canal de Keltner (EMA 20 ± 2 ATR, se mantiene) | 0,4075 |
+| Ruptura de 55 días (se mantiene) | 0,405 |
+| Sube en 5 días | 0,3625 |
+| Precio sobre su EMA de 100 días | 0,36 |
+| Precio sobre su EMA de 10 días | 0,3375 |
+| EMA 20 sobre EMA 100 | 0,325 |
 
-Con los tres pasos (unas 5 señales por semana, salida a las 6 h, 0,5 $ de diferencial), la ganancia media por operación fue de −0,05, +0,16, +0,21, +0,18 y −0,16 ATR en 2022, 2023, 2024, 2025 y 2026. Es una ventaja pequeña y sin demostrar: depende del tipo de mercado y falla en los giros bruscos. Por eso la app la **sigue en papel** antes de que arriesgues dinero.
+- Voto = suma de (+1, −1 o 0) × peso / suma de pesos. **COMPRA** por encima de +0,5, **VENTA** por debajo de −0,5; si no, **FUERA**.
+- **Veto**: FUERA si la volatilidad (ATR de 14 días / precio) está en el 10 % más alto de los últimos 250 días.
+- La posición se decide al cierre y se mantiene hasta el cierre siguiente: las operaciones duran días o semanas.
+- Resultado del estudio tras costes (0,75 $ de diferencial y 6,6 % al año de comisión nocturna), sin apalancamiento: +5 %, +5 %, +15 % en 2022-24; **+31 % en 2025** y **+20 % en 2026** (hasta el 11 dic); **−24 % en total en 2012-17**, cuando el oro no tuvo tendencias largas. Para un límite de caída del 10 %: como mucho la mitad del saldo sin apalancamiento, o un 2,5 % a x20.
+- **Velas diarias como en el estudio**: día de 22:00 a 22:00 UTC, sin fines de semana. Las de eToro (`OneDay`) van de 00:00 a 00:00 e incluyen sábados y domingos, así que no se usan: el Worker hace las diarias con las velas de 1 h que ya guarda (`h1`), quita los festivos en que eToro da velas casi planas (rango < 15 % del ATR; el estudio no los tenía) y las guarda en KV (`d1`, hasta 1.500 días). La primera vez arranca con `seed-1d.js`, las mismas velas diarias del estudio (nov 2021 – 11 dic 2026), porque el veto necesita un año y las medias de 100 días más.
+- Un día está cerrado cuando llega su vela de 1 h de las 21:00 UTC o, si no la hay, a las 22:30 UTC. Entonces se vota, se actualiza el papel y, si cambia la posición, avisa por ntfy con los 8 votos.
+- **Prueba en papel** (3 meses, desde cero): entra y sale al cierre diario, con 0,75 $ de diferencial por operación y 0,025 % del precio por noche abierta. `GET /api/semaforo` devuelve el último cálculo y el papel; `GET /api/days`, el histórico diario.
+- Toda la lógica está en `public/semaforo.js`, sin red. Se comprobó que da exactamente las mismas posiciones que el estudio en Python los 1.321 días de 2021-26 y los 1.547 de 2012-17, y que con las velas de 1 h de eToro da las mismas que con las de Dukascopy los 19 días en que se solapan.
 
-- Junto a cada señal muestra la entrada, la hora de cierre (6 h) y un stop orientativo de 2 ATR. En el estudio, un stop de 2-3 ATR apenas cambiaba el resultado; sirve para limitar una mala racha.
-- **Seguimiento en papel** (en el servidor): cada señal entra en la apertura de la vela siguiente y se cierra con el cierre de la 6.ª vela, con 0,5 $ de diferencial. Mientras hay una abierta no se abre otra. Al lado se anota la misma ruptura sin el paso 1, para comparar. Regla: tras unas 60 señales (unos 3 meses), si la media no supera +0,1 ATR por operación, se retira. `GET /api/sistema` devuelve el último cálculo y el papel.
-- Calendario: el NFP se calcula solo (primer viernes del mes, 14:30 en España). Las fechas de la Fed (de federalreserve.gov; las de 2027 son provisionales) están en `public/sistema.js`. Para añadir más, usa la variable `FED_DATES` con fechas `AAAA-MM-DD` separadas por comas. La inflación (IPC) no se incluye.
-- **Histórico largo**: eToro da como mucho 1.000 velas de 1 h por petición (unas 6 semanas), y con tan poco el umbral de *Movimiento probable* (que mira los 60 días anteriores) salía distinto del estudio: del 13 nov al 11 dic de 2026, 29 operaciones y −34 $/onza en vez de 34 y +138 $. Por eso el Worker guarda en KV (`h1`) las últimas 2.000 velas de 1 h, uniendo cada hora las que da eToro con las guardadas. La primera vez arranca con `seed-1h.js` (velas de Dukascopy de sep a dic de 2026). `GET /api/hours` las devuelve y la app las une a las suyas, para calcular lo mismo que el servidor.
-- **Sin fin de semana**: eToro da velas del oro también el sábado y el domingo (casi planas, porque el mercado está cerrado). El estudio no las tenía, y con ellas el ATR, la ruptura de 20 velas y el umbral salían distintos; además, la app daba señales en fin de semana. Ahora el sistema quita las velas que caen entre el cierre del viernes (17 h de Nueva York) y la apertura del domingo (18 h de Nueva York). La pirámide sí sigue revisándose, por si operas en fin de semana.
-- Toda la lógica está en `public/sistema.js`, sin red. La usan el Worker y la app, así que los dos calculan lo mismo. Se comprobó que da exactamente las mismas 1.336 señales que el estudio en Python.
+## Aviso de movimiento fuerte (velas de 1 h)
+
+Calcula cada hora la probabilidad de que el oro se aleje más de un 0,8 % en las 6 h siguientes, con pesos fijos sobre ocho medidas (volatilidad, actividad típica de la hora, noticias NFP y Fed, rango de la última vela, NR7 y anchura de Bollinger; estudio en `impulso-oro/cero/`). En *Movimiento probable* (el 20 % de horas más altas de las semanas anteriores) avisa por ntfy, como mucho 2 veces al día. No dice hacia dónde. También avisa la víspera de NFP o Fed. Lógica en `public/sistema.js`; usa las 2.000 últimas velas de 1 h (KV `h1`, arranque con `seed-1h.js`) sin las de fin de semana.
+
+## Lo que se retiró el 26 dic 2026
+
+- Las señales de COMPRA/VENTA de 1 h (sistema en dos pasos, salida a las 6 h). Su prueba en papel (13 nov – 26 dic) se guarda como archivo en `GET /api/sistema` y en la app; solo se cierra la que siguiera abierta.
+- Los avisos de la pirámide y el silencio de las señales mientras había una abierta. La tarjeta *Mis posiciones* sigue mostrando la pirámide y su TP común.
 
 ## Claves de eToro
 
@@ -65,29 +81,17 @@ Cada 15 min el servidor guarda las velas de 1 min en KV (una clave por día, 30 
 
 ## Avisos por ntfy
 
-El cron de Cloudflare va cada 5 min (`*/5 * * * *`). Una de cada tres veces (cada 15 min) el Worker guarda las velas de 1 min y revisa tu pirámide. En la primera media hora tras el cierre de cada vela de 1 h, además, calcula los tres pasos con las últimas 2.000 velas de 1 h (unos 4 meses), actualiza el papel y avisa por ntfy de esto:
+El cron de Cloudflare va cada 15 min (`*/15 * * * *`). El Worker guarda las velas de 1 min y, en la primera media hora tras el cierre de cada vela de 1 h, calcula el aviso de movimiento con las últimas 2.000 velas de 1 h y, tras el cierre diario, el semáforo. Avisa por ntfy de esto:
 
-- **"Atento: movimiento probable"** al pasar a ese nivel, como mucho 2 al día, con los niveles de ruptura que vigilar.
-- **"COMPRA / VENTA oro"** con el precio, la hora de cierre y el stop orientativo.
-- **"Cierra la compra / venta"** a las 6 h, con el resultado en papel.
+- **"Semáforo en COMPRA / VENTA"** o **"Semáforo FUERA, cierra el oro"** cuando cambia la posición, con el precio, el voto de cada indicador y el resultado en papel de la que se cierra.
+- **"Atento: movimiento probable"** al pasar a ese nivel, como mucho 2 al día.
 - **Víspera de noticia**: menos de 24 h antes de un NFP o de una decisión de la Fed.
 
 Con el mercado cerrado no avisa. Funciona con el móvil apagado. En el móvil, instala la app ntfy y suscríbete al mismo tema. En ntfy.sh cualquiera que adivine el nombre del tema puede leerlo, así que elige uno difícil de adivinar.
 
 **Si no llegan los avisos**: abre Ajustes (⚙︎) en la app. La sección *Avisos por ntfy* muestra si el servidor tiene el tema configurado, cuándo fue la última comprobación automática y si el último envío funcionó o qué respondió ntfy. El botón *Enviar aviso de prueba* (pide el PIN) manda un aviso al momento y lanza la comprobación. Lo mismo en `GET /api/status` y `POST /api/ntfy-test?run=1` (cabecera `x-admin-pin`). `NTFY_TOPIC` puede ser solo el nombre del tema o la dirección completa (`https://ntfy.sh/tu-tema`). Si ntfy falla, el cambio de estado no se da por avisado y se reintenta en la siguiente comprobación.
 
-### Modo pirámide
-
-Si tienes abierta alguna posición propia de oro en eToro (se lee con las mismas claves, solo lectura), el Worker la trata como una pirámide y cambia los avisos. Mientras esté abierta no manda los avisos de COMPRA, VENTA y cierre del sistema (sí los de movimiento probable y noticias), y avisa de esto:
-
-- **Pirámide abierta, escalón añadido o cerrado, pirámide cerrada**, con precio medio, próximo escalón, stop y TP. Cada posición de oro abierta cuenta como un escalón.
-- **Nivel del siguiente escalón**: el precio se ha alejado `PYR_STEP` $ (20) en tu contra desde el escalón más lejano. Si Cortés está en la dirección contraria, te lo advierte. Si ya tienes `PYR_MAX_STEPS` (5), te avisa de que no añadas más.
-- **Stop de la pirámide**: un escalón más allá del último permitido (con 5 escalones de 20 $, 100 $ por debajo del primero si compras). Con `PYR_MAX_LOSS` > 0, además, el precio en que toda la pirámide pierde esa cantidad, el que llegue antes.
-- **TP común**: el precio en que toda la pirámide gana `PYR_TP_PCT` % (5) de lo invertido, sin contar comisiones ni el diferencial. Poniendo ese TP en todas las posiciones de oro, se cierran juntas con esa ganancia. Sale también en la tarjeta *Mis posiciones* de la app, y hay aviso cuando el precio llega.
-- **Vuelta a precio medio** después de haber estado al menos medio escalón en pérdidas.
-- **Señal en contra**: el sistema da una señal de COMPRA o VENTA contraria a tu pirámide.
-
-Los niveles se comparan con el mínimo y el máximo de las velas de 1 min desde la comprobación anterior, para no perder un toque breve. Entre las comprobaciones de 15 min, cada 5 min se revisa solo la pirámide. Al cerrarlo todo vuelven los avisos normales. Ajustes en `[vars]` de `wrangler.toml`: `PYR_MODE` (`contra` para promediar, o `favor` si añades cuando el precio va a tu favor), `PYR_STEP`, `PYR_MAX_STEPS`, `PYR_MAX_LOSS` y `PYR_TP_PCT`. El estado se ve en `GET /api/status` (`pyramid`).
+La pirámide ya no manda avisos ni silencia otros. Las variables `PYR_*` de `wrangler.toml` solo se usan para el TP común que muestra la tarjeta *Mis posiciones*.
 
 Opcional: `NTFY_SERVER` (en `[vars]`, por defecto https://ntfy.sh), el secreto `NTFY_TOKEN` si tu servidor pide autenticación, `APP_URL` para abrir la app al tocar el aviso.
 
